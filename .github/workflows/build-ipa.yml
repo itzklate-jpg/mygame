@@ -6,66 +6,25 @@ on:
     branches: [main]
 
 jobs:
-  unity-to-xcode:
-    name: "1. Unity -> Xcode project"
-    runs-on: ubuntu-latest
+  build-ipa:
+    name: Build unsigned IPA
+    runs-on: macos-15
     steps:
       - name: Check out the repo
         uses: actions/checkout@v4
         with:
           lfs: true
 
-      - name: Build iOS with GameCI
-        uses: game-ci/unity-builder@v4
-        env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
-          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-        with:
-          projectPath: BambBOMB
-          targetPlatform: iOS
-          unityVersion: auto
-          buildMethod: BuildScript.BuildIOS
-          buildsPath: build
-          allowDirtyBuild: true
-
-      - name: Pack Xcode project
-        run: sudo tar -czf xcode-project.tar.gz -C build/iOS .
-
-      - name: Upload Xcode project (for job 2)
-        uses: actions/upload-artifact@v4
-        with:
-          name: xcode-project
-          path: xcode-project.tar.gz
-          retention-days: 1
-
-  xcode-to-ipa:
-    name: "2. Xcode -> unsigned IPA"
-    needs: unity-to-xcode
-    runs-on: macos-15
-    steps:
-      - name: Download Xcode project
-        uses: actions/download-artifact@v4
-        with:
-          name: xcode-project
-
-      - name: Unpack Xcode project
+      - name: Show available schemes
         run: |
-          mkdir xcode
-          tar -xzf xcode-project.tar.gz -C xcode
-          ls -la xcode
+          cd IOS
+          xcodebuild -list -project Unity-iPhone.xcodeproj
 
       - name: Archive with signing disabled
         run: |
-          cd xcode
-          echo "Unpacked contents:"
-          find . -maxdepth 3 | head -60
-          PROJ=$(find . -maxdepth 3 -name "*.xcodeproj" | head -n 1)
-          if [ -z "$PROJ" ]; then echo "No .xcodeproj found!"; exit 1; fi
-          echo "Using project: $PROJ"
-          cd "$(dirname "$PROJ")"
+          cd IOS
           xcodebuild archive \
-            -project "$(basename "$PROJ")" \
+            -project Unity-iPhone.xcodeproj \
             -scheme Unity-iPhone \
             -configuration Release \
             -sdk iphoneos \
@@ -79,8 +38,10 @@ jobs:
       - name: Package BambBOMB.ipa
         run: |
           APP_PATH=$(find app.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -n 1)
-          echo "Found app: $APP_PATH"
-          if [ -z "$APP_PATH" ]; then echo "No .app found!"; exit 1; fi
+          if [ -z "$APP_PATH" ]; then
+            echo "No .app found in the archive"
+            exit 1
+          fi
           mkdir Payload
           cp -R "$APP_PATH" Payload/
           zip -qry BambBOMB.ipa Payload
