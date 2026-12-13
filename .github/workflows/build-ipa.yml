@@ -1,0 +1,94 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  unity-to-xcode:
+    name: "1. Unity -> Xcode project"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Build iOS with GameCI
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: BambBOMB
+          targetPlatform: iOS
+          unityVersion: auto
+          buildMethod: BuildScript.BuildIOS
+          buildsPath: build
+          allowDirtyBuild: true
+
+      - name: Pack Xcode project
+        run: sudo tar -czf xcode-project.tar.gz -C build/iOS .
+
+      - name: Upload Xcode project (for job 2)
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcode-project
+          path: xcode-project.tar.gz
+          retention-days: 1
+
+  xcode-to-ipa:
+    name: "2. Xcode -> unsigned IPA"
+    needs: unity-to-xcode
+    runs-on: macos-15
+    steps:
+      - name: Download Xcode project
+        uses: actions/download-artifact@v4
+        with:
+          name: xcode-project
+
+      - name: Unpack Xcode project
+        run: |
+          mkdir xcode
+          tar -xzf xcode-project.tar.gz -C xcode
+          ls -la xcode
+
+      - name: Archive with signing disabled
+        run: |
+          cd xcode
+          echo "Unpacked contents:"
+          find . -maxdepth 3 | head -60
+          PROJ=$(find . -maxdepth 3 -name "*.xcodeproj" | head -n 1)
+          if [ -z "$PROJ" ]; then echo "No .xcodeproj found!"; exit 1; fi
+          echo "Using project: $PROJ"
+          cd "$(dirname "$PROJ")"
+          xcodebuild archive \
+            -project "$(basename "$PROJ")" \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$GITHUB_WORKSPACE/app.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package BambBOMB.ipa
+        run: |
+          APP_PATH=$(find app.xcarchive/Products/Applications -maxdepth 1 -name "*.app" | head -n 1)
+          echo "Found app: $APP_PATH"
+          if [ -z "$APP_PATH" ]; then echo "No .app found!"; exit 1; fi
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry BambBOMB.ipa Payload
+          ls -lh BambBOMB.ipa
+
+      - name: Upload BambBOMB.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: BambBOMB-ipa
+          path: BambBOMB.ipa
+          if-no-files-found: error
